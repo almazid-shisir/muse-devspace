@@ -1,12 +1,9 @@
-# Muse VM: Pixi + Tailscale SSH enablement (Nix kept as backup)
+# Muse VM: Pixi + Tailscale SSH enablement
 
 Give your Muse VM three things it doesn't ship with:
 
-1. **The Nix package manager**, installed so that it survives VM
-   reboots and replacements, allowing full access to nixpkgs
-   instead of the limited apt packages available within the muse
-   VM. In this setup Nix is the isolated backup and the
-   boot-recovery trigger; Tailscale itself comes from Pixi.
+1. **Pixi**, installed into the VM's home directory so it
+   survives VM reboots and replacements.
 2. **Full Tailscale with SSH support**: the built-in Tailscale is
    a minimal client that cannot accept inbound connections. This
    installs the full upstream `tailscaled` into a Pixi base
@@ -379,23 +376,23 @@ Common snags, from real installs:
 
 ## How it works
 
-### Nix
+### Pixi
 
 A Muse VM preserves only the home directory between reboots; all
-other filesystems are wiped. The Nix store therefore resides on a
-disk image inside the home directory and is bind-mounted into place
-on demand by a wrapper script. A single configuration setting
-(`ignored-acls`) works around an immutable file marker that this
-platform stamps on files, which stock Nix otherwise refuses to
-process.
+other filesystems are wiped. Pixi and its base environment
+therefore live in the home directory: the pinned Pixi binary,
+the project and lockfile that lock the Tailscale versions, and
+the environment's binaries themselves. Everything the setup
+needs after a reboot is already in home; nothing is mounted
+into place.
 
 ### Boot recovery
 
 No usable systemd is available for custom services in this
 environment. Instead, a runtime hook polls every 5 seconds for a
 marker file that exists only after a successful boot setup. The
-first poll that finds the marker missing runs a single Nix command,
-which triggers the wrapper's self-healing steps. Recovery is
+first poll that finds the marker missing runs each enabled
+service's bootstrap script directly. Recovery is
 idempotent: every step checks whether its piece is already in
 place before recreating it, so a partial failure is simply
 retried on the next poll and repeated boots converge to the same
@@ -412,8 +409,7 @@ hook never wakes the agent.
 The platform's built-in Tailscale is a minimal client that cannot
 accept inbound connections. This setup installs the full upstream
 `tailscaled` from Pixi (the conda-forge `tailscale` and
-`tailscaled` packages in a base environment at `~/pixi-base`;
-Nix keeps only a backup copy on pre-Pixi installs) and runs it
+`tailscaled` packages in a base environment at `~/pixi-base`) and runs it
 in userspace-networking mode,
 because the VM's gateway passes no UDP and relay-over-HTTPS is the
 available data path. Daemon state is stored in the home directory,
@@ -434,30 +430,26 @@ that; what they may reach is still decided by the policy.
 | `README.md` | This document |
 | `SYSTEM_PROMPT.md` | Copy/paste prompt for delegating the installation to Muse |
 | `INSTALL.md` | Step-by-step installation guide followed by Muse |
-| `files/bin/nixwrap` | Wrapper invoked by every `nix` command (and by `tailscale` on pre-Pixi installs) |
-| `files/bin/xattr-retry.c` | Source of the xattr-retry preload shim (CI publishes the built .so as a release asset) |
-| `files/nix/setup-nix.sh` | Full Nix install/reinstall script |
 | `files/pixi/setup-pixi.sh` | Pixi + pixi-base Tailscale env install script |
-| `files/nix/ignored-acls.txt` | Single source for the `ignored-acls` list in nix.conf |
 | `files/scripts/install-files.sh` | Phase B installer (records the install manifest; `--check` reports drift) |
 | `files/scripts/doctor.sh` | Layer-by-layer health check (§9) |
-| `files/hooks/nix-boot-trigger.sh` | Boot recovery and service watchdog poll script |
-| `files/hooks/nix-boot-trigger.json` | Hook registration parameters |
+| `files/hooks/boot-trigger.sh` | Boot recovery and service watchdog poll script |
+| `files/hooks/boot-trigger.json` | Hook registration parameters |
 | `files/scripts/bootstrap-tailscale.sh` | Idempotent `tailscaled` starter |
 | `files/ssh/tailnet.conf` | Optional module (§12): SSH settings that send `ssh` to tailnet hosts through `tailscaled` |
 | `files/tailscale/policy.jsonc` | Tailscale ACL policy for the admin console |
-| `files/api-bridge/` | Optional module: OpenAI-compatible bridge package (server, respond tool, derivation) |
+| `files/api-bridge/` | Optional module: OpenAI-compatible bridge (server and tools, plain files) |
 | `files/scripts/bootstrap-api-bridge.sh` | Idempotent starter for the bridge server |
 | `files/hooks/api-bridge.sh` | Poll script for the bridge job hook |
 | `postman/muse-bridge.postman_collection.json` | Postman collection for testing the bridge from a tailnet device |
-| `files/albyhub/` | Optional module (§13): Alby Hub package (derivation fetching the official release) |
+| `files/albyhub/` | Optional module (§13): Alby Hub pinned official-release installer |
 | `files/scripts/bootstrap-albyhub.sh` | Idempotent starter for the Alby Hub server |
 
 ## Optional module: API Bridge
 
 The repository also contains an optional module that exposes the
 VM's Muse agent as an OpenAI-compatible HTTP endpoint on the
-tailnet (`files/api-bridge/`, packaged with Nix), for users who
+tailnet (`files/api-bridge/`, plain python files), for users who
 want to point their own programs or agents at Muse over
 Tailscale. It is opt-in and independent of the base setup;
 `INSTALL.md` §11 covers installation and operation.
@@ -641,8 +633,8 @@ INSTALL.md section 12 covers it.
 
 The repository also contains an optional module that runs
 Alby Hub, a self-custodial Lightning wallet hub with Nostr
-Wallet Connect, on the VM (`files/albyhub/`, packaged with
-Nix from the official release), for users who want a small
+Wallet Connect, on the VM (`files/albyhub/`, pinned installer
+for the official release), for users who want a small
 always-on Lightning balance reachable from their own apps.
 It is opt-in and independent of the base setup; `INSTALL.md`
 §13 covers installation and operation.

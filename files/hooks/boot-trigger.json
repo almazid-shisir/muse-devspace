@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "id": "nix-boot-trigger",
+  "id": "vm-boot-trigger",
   "enabled": true,
-  "script_path": "~/hooks/scripts/nix-boot-trigger.sh",
+  "script_path": "~/hooks/scripts/boot-trigger.sh",
   "prompt": "None.",
   "poll_interval_secs": 5,
   "script_timeout_secs": 240,

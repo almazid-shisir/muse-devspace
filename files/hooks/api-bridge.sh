@@ -33,7 +33,7 @@ for c in "$STATE"/*.claim; do
   [ -f "$INBOX/$cid.json" ] || rm -f "$c"
 done
 
-if ! pgrep -f 'libexec/server\.py' >/dev/null 2>&1; then
+if ! pgrep -f 'bridge/src/server\.py' >/dev/null 2>&1; then
   silent "bridge server not running; no job offered" '{}'
 fi
 

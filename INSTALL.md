@@ -1,4 +1,4 @@
-# Muse VM setup guide: Pixi + Tailscale SSH (Nix kept as backup)
+# Muse VM setup guide: Pixi + Tailscale SSH
 
 ## 0. For the Muse instance receiving this document
 
@@ -71,36 +71,29 @@ user as above first.
 **Phase B: lay down the files:** run
 `sh files/scripts/install-files.sh` from the repo root. The script
 copies the files in the table below to their targets with
-the right modes, creates the directories, the symlink farm
-(the nix tool names in `/home/hatch/bin`, plus `tailscale`/
-`tailscaled`, all pointing at `nixwrap` until Phase C's
-`setup-pixi.sh` repoints those two into the pixi-base env), and the
+the right modes, creates the directories and the
 tailscale autostart flag, and it records a manifest of what
 it installed (`/home/hatch/.config/vm-setup/manifest`). It
 is idempotent. The installed copy at
 `/home/hatch/scripts/install-files.sh --check` later reports
-any drift from that manifest without writing anything. One
-special case: a block between `# BEGIN local-only` and
-`# END local-only` in the installed nixwrap is machine-local
-(the repo ships it empty) and is preserved across refreshes.
+any drift from that manifest without writing anything. (It
+does not create the `/home/hatch/bin/tailscale[d]` links:
+Phase C's `setup-pixi.sh` makes those once the pixi-base env
+exists.)
 
 | Repo file | Target |
 |---|---|
-| `files/bin/nixwrap` | `/home/hatch/bin/nixwrap` |
 | `files/scripts/bootstrap-tailscale.sh` | `/home/hatch/scripts/bootstrap-tailscale.sh` |
 | `files/scripts/install-files.sh` | `/home/hatch/scripts/install-files.sh` |
 | `files/scripts/doctor.sh` | `/home/hatch/scripts/doctor.sh` |
-| `files/hooks/nix-boot-trigger.sh` | `/home/hatch/hooks/scripts/nix-boot-trigger.sh` |
-| `files/nix/setup-nix.sh` | `/home/hatch/workspace/nix/setup-nix.sh` |
+| `files/hooks/boot-trigger.sh` | `/home/hatch/hooks/scripts/boot-trigger.sh` |
 | `files/pixi/setup-pixi.sh` | `/home/hatch/workspace/pixi/setup-pixi.sh` |
-| `files/nix/ignored-acls.txt` | `/home/hatch/workspace/nix/ignored-acls.txt` |
-| `files/bin/xattr-retry.c` | `/home/hatch/workspace/nix/xattr-retry.c` |
+| `files/albyhub/setup-albyhub.sh` | `/home/hatch/workspace/albyhub/setup-albyhub.sh` |
 
-With `--with-bridge` (run it only at §11 step 2, after the bridge
-package is installed: the watchdog of §6 treats a set bridge flag
-without a running server as a failure, and may start the server
-itself before §11 step 5 — that early start is expected and
-harmless), the script also installs
+With `--with-bridge` (run it only at §11 step 1: the watchdog
+of §6 treats a set bridge flag without a running server as a
+failure, and may start the server itself before §11 step 4 —
+that early start is expected and harmless), the script also installs
 `files/scripts/bootstrap-api-bridge.sh` and
 `files/hooks/api-bridge.sh`, copies the bridge tool sources
 (`bridge-respond`, `bridge-key`, `bridge-session` from
@@ -111,46 +104,25 @@ asks for that optional module) it also installs
 `files/ssh/tailnet.conf` and creates the outbound flag. The core
 setup runs neither optional flag.
 
-**Phase C: Pixi, then Nix.** Pixi first — it carries the core
-setup's Tailscale: run `sh ~/workspace/pixi/setup-pixi.sh`
+**Phase C: Pixi:** run `sh ~/workspace/pixi/setup-pixi.sh`
 (repo: `files/pixi/setup-pixi.sh`). The script installs the
 pinned Pixi release (checksum-verified), creates the base
 project at `/home/hatch/pixi-base`, adds the conda-forge
 `tailscale` CLI and `tailscaled` daemon packages to its
 environment (the *tailscale* package ships only the CLI), and
-repoints `/home/hatch/bin/tailscale` and
-`/home/hatch/bin/tailscaled` into that env. Done when
-`/home/hatch/bin/tailscale version` prints a version and the
-script exits 0. The script starts nothing and stops nothing:
-on a VM with an already-running (Nix) tailscaled, leave that
-daemon exactly as it is — the symlink repoint does not affect
-the running process, and no second daemon is ever started
-over it (§7). From here on everything about the daemon is as
-before — same userspace mode, statedir, socket and bootstrap
-(§7); only the binaries' source changed.
+creates `/home/hatch/bin/tailscale` and
+`/home/hatch/bin/tailscaled` as symlinks into that env (§4).
+Done when `/home/hatch/bin/tailscale version` prints a version
+and the script exits 0. The script starts nothing and stops
+nothing. From here on everything about the daemon is as the
+guide describes (§7): same userspace mode, statedir, socket
+and bootstrap.
 
-Then Nix, unchanged, as the isolated backup and boot trigger:
-run `sh ~/workspace/nix/setup-nix.sh`
-(repo: `files/nix/setup-nix.sh`; the script ensures the
-xattr-retry shim before its own nix calls, which do not go
-through the wrappers, and every later nix call gets it from
-nixwrap, §4). The core setup installs no Nix Tailscale: do not
-run `nix-env -iA nixpkgs.tailscale` for it (a pre-Pixi install
-keeps its existing profile tailscale as untouched backup).
-Nix is still required: the boot hook's recovery actuation is
-a nix call (§6), and the optional §11/§13 modules install via
-`nix-env`. Done when `nix --version` prints the
-release pinned in `setup-nix.sh` (`NIX_VERSION`) and the install exits 0.
-If the root profile holds another Nix release (an earlier run), rerunning
-`setup-nix.sh` replaces it with the pinned one.
-If either installer script stops with a download or checksum error,
+If `setup-pixi.sh` stops with a download or checksum error,
 nothing was installed by it: report it to the user, and do not
-fetch an installer from anywhere else. If a nix install ever fails naming a
-`user.hatch_tainted.<new-suffix>` attribute, append the
-full attribute name to `ignored-acls.txt` (§4) and retry. If the shim is unavailable or
-misbehaves, §4's fallback procedure is the manual path.
+fetch an installer from anywhere else.
 
-**Phase D: boot hook:** register `nix-boot-trigger` exactly as in §6,
+**Phase D: boot hook:** register `vm-boot-trigger` exactly as in §6,
 dry-run both marker branches, enable it. Done when the hook log shows one
 recovery poll followed by short silent polls.
 
@@ -185,7 +157,7 @@ recurring job is not to be surprised by it.
 - Commands run as **root (uid 0)**, but the session `HOME` is `/home/hatch`.
 - Filesystems: this split drives every design decision:
   - `/home/hatch` = 100 GB btrfs volume (`/dev/mapper/rv`). **Persists across reboots and VM replacement.** Everything durable must live here.
-  - `/` = overlay, 7.5 GB, upper layer in `/run/hatch/overlay/upper` (tmpfs). **Everything outside home is wiped on every cell restart**: `/etc`, `/root`, `/nix` mount point, `/tmp`, `/run`.
+  - `/` = overlay, 7.5 GB, upper layer in `/run/hatch/overlay/upper` (tmpfs). **Everything outside home is wiped on every cell restart**: `/etc`, `/root`, `/tmp`, `/run`.
 - Initially nothing listening; no sshd (client only).
 
 ## 2. Settings only the user can change (Muse web app or desktop app)
@@ -200,135 +172,30 @@ recurring job is not to be surprised by it.
 - **UDP is effectively dead** (tailscaled netcheck: "UDP is blocked"). TCP via the explicit proxy CONNECT works broadly.
 - Consequence: anything that must receive connections does so over a **persistent outbound TCP/TLS connection** (DERP), never via inbound ports (there are none) and never via UDP.
 
-## 4. Nix (backup and boot trigger)
+## 4. Pixi (the Tailscale provider)
 
-### The problem
-Files on the regular filesystems acquire immutable extended attributes in the
-`user.hatch_tainted*` family (variants observed: bare `user.hatch_tainted`,
-`.n`, `.u`, **the suffix set differs between boots**, so the config lists all
-observed variants; if a future install fails naming a new variant, append it
-to the one list described below). Stock Nix aborts registering store paths:
-`removing extended attribute 'user.hatch_tainted...' ... Operation not permitted`.
-The attributes cannot be removed from inside (setfattr → EPERM), including via
-the real `attr` tools. tmpfs (`/tmp`, `/var/tmp`) is exempt but non-persistent.
-
-### The fix: Nix's `ignored-acls`
-`/etc/nix/nix.conf`:
-```
-sandbox = false
-build-users-group =
-experimental-features = nix-command flakes
-ignored-acls = security.csm security.selinux system.nfs4_acl security.tamper_marker user.hatch_tainted user.hatch_tainted.n user.hatch_tainted.u
-```
-(`sandbox = false` + empty build-users-group because the root sandboxed
-builder cannot write the store here.)
-
-The `ignored-acls` line is generated, not hand-maintained:
-`files/nix/ignored-acls.txt` (one attribute name per line,
-installed at `/home/hatch/workspace/nix/ignored-acls.txt`) is
-the single source, and both setup-nix.sh and nixwrap build
-the line from it, each falling back to a built-in copy if the
-file is missing. Changing the list means editing that one
-file.
-
-### Layout
-- Nix, single-user, one pinned release installed from its versioned
-  official installer. `setup-nix.sh` sets `NIX_VERSION` and
-  `NIX_INSTALL_SHA256` (the checksum published beside the installer
-  as `install.sha256`), runs the installer only if it matches, and
-  stops with nothing installed otherwise. Moving to another release
-  means changing those two values together, and first checking the
-  two points in §10 that rule out Nix 2.36. Channel: nixpkgs-unstable.
-- Store backing on the persistent volume: **`/home/hatch/nixdisk`** (contains `store/` + `var/`), bind-mounted over `/nix` per session (mounts don't persist).
-- Profile lives in the volume (`/nix/var/nix/profiles/default`); the symlink `/root/.nix-profile` and `/etc/nix/nix.conf` live on the ephemeral overlay.
-
-### Installing packages
-
-With the shim in place, installs are plain `nix-env -iA`
-commands against a store of any temperature. The core setup
-installs no package this way any more — Tailscale comes from
-Pixi (Phase C) — but the optional modules do (§11 bridge,
-§13 Alby Hub), e.g.:
-
-`/home/hatch/bin/nix-env -f ~/muse-devspace/files/api-bridge/api-bridge.nix -i`
-
-The shim: `xattr-retry.so` (source: `files/bin/xattr-retry.c`).
-It is provisioned by the tooling, not by a setup step:
-nixwrap and setup-nix.sh carry a pinned release URL and
-checksum, fetch the CI-built asset to
-`/home/hatch/bin/xattr-retry.so` whenever it is missing, and
-preload it for every nix invocation. A file already present
-is never overwritten, which is the one manual case: on a
-machine of a different architecture, compile the source
-(`gcc -shared -fPIC -O2 -o /home/hatch/bin/xattr-retry.so /home/hatch/workspace/nix/xattr-retry.c -ldl`)
-and place the result there. Nix lists a
-file's extended attributes by probing the list size and then
-reading into a buffer of that size. The host adds the
-`user.hatch_tainted*` markers to new files one by one, and a
-marker landing between the probe and the read overflows the
-buffer: `error: querying extended attributes of
-"/nix/store/...drv": Numerical result out of range` (§10).
-Instantiation is where it bites: creating a closure lists
-the .drv files being created, about a thousand calls for a
-large package. The shim pads every probe by 256 bytes; the
-whole marker family totals 61 bytes, so the buffer always
-has room for markers that have not landed yet and the read
-succeeds regardless of timing. That makes future installs
-plain commands too, not just the ones in this guide.
-
-#### Fallback: if the shim is unavailable or broken
-
-Without the shim, installs must face the race in §10
-directly. Stage 1 (tmpfs): files on tmpfs never acquire
-the markers, so this stage proves the toolchain where the
-race cannot occur: `sh
-~/workspace/nix/setup-nix.sh /var/tmp/nixroot`, then a trivial
-install, `/home/hatch/bin/nix-env -iA nixpkgs.hello` (nixwrap
-mounts /var/tmp/nixroot whenever the disk store does not
-exist yet). Stage 2 (disk; run it in a fresh session):
-`sh ~/workspace/nix/setup-nix.sh`, then `nix-env -iA
-nixpkgs.hello`. (This fallback only proves the Nix toolchain
-now; the core Tailscale install no longer depends on it.)
-The disk install is a cold install
-against a fresh store, the hardest case for the race; the
-.drv files created before any failure persist, so
-re-running the command resumes from them rather than
-starting over.
-
-### The wrapper: `/home/hatch/bin/nixwrap`
-Symlinks in `/home/hatch/bin/` (`nix`, `nix-env`, `nix-shell`, `nix-build`,
-`nix-store`, `nix-channel`, `nix-instantiate`, `nix-collect-garbage`,
-`nix-hash`, `nix-copy-closure`, `nixsh`) point to `nixwrap`;
-`tailscale`/`tailscaled` point here too only until Phase C's
-`setup-pixi.sh` repoints them into the pixi-base env (on
-pre-Pixi installs they stay, as the backup path). On every
-invocation nixwrap:
-1. `mkdir -p /nix` if absent (fresh overlay has no `/nix`),
-2. bind-mounts `/home/hatch/nixdisk` over `/nix` if not mounted,
-3. recreates `/etc/nix/nix.conf` if absent (content above),
-4. recreates `/root/.nix-profile` symlink and `/root/.nix-channels` if absent,
-5. runs the companion bootstraps whose opt-in flags exist
-   (tailscale, §7; the API Bridge module, §11).
-
-The order of steps 3-5 matters: the bootstrap starts a binary that
-lives in the profile, so the profile must be recreated first. If
-the bootstrap runs before step 4 on a fresh boot, it finds no
-binary and gives up, and nothing retries it until the next manual
-nix invocation.
-6. execs the real tool from `/root/.nix-profile/bin`.
-
-The wrapper also ensures the xattr-retry shim (§4,
-"Installing packages"): if `/home/hatch/bin/xattr-retry.so`
-is missing, the wrapper fetches the pinned CI-built release
-asset and verifies its checksum before preloading it, so
-the shim cannot be silently skipped. Deleting the file only
-causes a refetch on the next invocation; the shim is out of
-service only if the fetch itself fails, in which case the
-wrapper warns and the §4 fallback procedure applies.
-
-Full-reinstall script (fresh VM): **`~/workspace/nix/setup-nix.sh`**: it
-installs Nix itself but does NOT create the symlink farm, install packages,
-or lay down any scripts; on a fresh instance follow §0 Phase B/C for those.
+- Pixi, pinned (see `setup-pixi.sh`), installed into home
+  (`/home/hatch/.pixi`). The script downloads the pinned
+  release tarball, verifies its SHA-256, and stops with
+  nothing installed on a mismatch. Moving to another release
+  means changing `PIXI_VERSION` and `PIXI_TARBALL_SHA256`
+  together.
+- Base project `/home/hatch/pixi-base` (in home = persistent,
+  §1): `pixi.toml` + `pixi.lock` lock the conda-forge
+  `tailscale` CLI and `tailscaled` daemon versions; the env
+  binaries live in `.pixi/envs/default/bin/`, and
+  `/home/hatch/bin/tailscale` + `/home/hatch/bin/tailscaled`
+  symlink into it (`setup-pixi.sh` creates those links; there
+  is no symlink farm any more).
+- No store/xattr machinery: Pixi extracts conda packages
+  into home, and nothing registers paths by their xattrs, so
+  the platform's taint markers (§10) need no workaround.
+  Downloads go through the agent egress proxy, so the §2
+  per-connection approvals apply while they run.
+- Everything durable is just files in home: the Pixi binary,
+  the project + lockfile, and the env itself. Re-running
+  `setup-pixi.sh` is idempotent, and `pixi install` in the
+  project recreates the env from the lockfile.
 
 ## 5. Why not systemd (persistence investigation)
 
@@ -343,55 +210,47 @@ or lay down any scripts; on a fresh instance follow §0 Phase B/C for those.
 
 ## 6. Boot recovery: the hook (replaced a 1-minute agent cron)
 
-- Hook id **`nix-boot-trigger`**: a runtime-saved automation whose **Bash
-  script** (`~/hooks/scripts/nix-boot-trigger.sh`, repo:
-  `files/hooks/nix-boot-trigger.sh`) is polled by the runtime every
+- Hook id **`vm-boot-trigger`**: a runtime-saved automation whose **Bash
+  script** (`~/hooks/scripts/boot-trigger.sh`, repo:
+  `files/hooks/boot-trigger.sh`) is polled by the runtime every
   **5 s** as plain shell, **no model
   tokens**. Polls consume nothing but a few ms of CPU.
 - Boot detection uses a marker trick: the script checks
-  `/tmp/.nix-bootstrapped`. `/tmp` is tmpfs, so the marker is gone after
-  every restart; the first poll that misses it runs
-  `/home/hatch/bin/nix --version` (which mounts the store, self-heals the
-  config/profile), writes the marker, and
-  goes silent.
+  `/tmp/.vm-bootstrapped`. `/tmp` is tmpfs, so the marker is gone after
+  every restart; the first poll that misses it runs each enabled
+  service's bootstrap script directly, writes the marker, and
+  goes silent. The binaries all live in home (§1, §4), so there
+  is no mount or profile to recreate before they can start.
 - Watchdog: with the marker present, every poll also looks for the
   process of each service whose autostart flag is set (tailscaled,
-  §7; the bridge server, §11). If one is not running, the poll runs
-  the same `nix --version` recovery, which restarts it through the
-  bootstraps. A healthy poll is a file test plus one process lookup
-  per enabled service.
-- Upgrading the hook script on a VM whose daemons were started by
-  an older recovery: those daemons may still hold the recovery
-  lock (inherited file descriptor), and polls report "recovery
-  already in progress" until they restart. Restart the bridge
-  server and tailscaled once after updating; daemons started by
-  the current script do not inherit the lock.
-- Failure behavior: a recovery counts as failed when the nix wrapper
-  fails or an enabled service is still not running afterwards. The
-  failure is counted and logged to the hook log
-  (`~/hooks/logs/nix-boot-trigger.jsonl`), the marker is not written,
+  §7; the bridge server, §11; Alby Hub, §13). If one is not running, the poll runs
+  the same bootstraps again. A healthy poll is a file test plus one
+  process lookup per enabled service.
+- Failure behavior: a recovery counts as failed when an enabled
+  service is still not running afterwards. The failure is counted
+  and logged to the hook log
+  (`~/hooks/logs/vm-boot-trigger.jsonl`), the marker is not written,
   and the next poll retries. The hook never wakes the agent: a
   failing recovery is visible in the log and to the doctor, and
   waking the user about it is not this hook's job.
-- An earlier design, a cron waking an agent every minute to run the same
-  command, worked but paid the full agent context per run (~1,440/day);
-  it was removed the same day.
+- An earlier design, a cron waking an agent every minute to run the
+  same bootstraps, worked but paid the full agent context per run
+  (~1,440/day); it was removed the same day.
 - After a reboot the hook resumes polling by itself. Its retries are
-  what surface incomplete self-healing; the failure modes to expect are
-  a missing `/nix` mount point, a missing `/root/.nix-profile`, and a
-  missing `/etc/nix/nix.conf` (all overlay losses). nixwrap (§4)
-  recreates all three.
+  what surface incomplete recovery; the usual failure mode is a
+  missing bootstrap script or binary in home, which the failing
+  service's `bootstrap.log` names.
 
 
 **Registration (exact parameters, for recreation):** the definition is a
-runtime-saved record (mirror at `~/hooks/definitions/nix-boot-trigger.json`).
+runtime-saved record (mirror at `~/hooks/definitions/vm-boot-trigger.json`).
 This is its final, enabled state; registration itself starts
 disabled, and enabling comes after the dry runs below:
 
 ```json
 {
-  "id": "nix-boot-trigger",
-  "script_path": "~/hooks/scripts/nix-boot-trigger.sh",
+  "id": "vm-boot-trigger",
+  "script_path": "~/hooks/scripts/boot-trigger.sh",
   "prompt": "None.",
   "poll_interval_secs": 5,
   "script_timeout_secs": 240,
@@ -400,18 +259,18 @@ disabled, and enabling comes after the dry runs below:
 }
 ```
 
-Recreate by: reading the script (repo: `files/hooks/nix-boot-trigger.sh`),
+Recreate by: reading the script (repo: `files/hooks/boot-trigger.sh`),
 then removing the copy `install-files.sh` placed at
-`~/hooks/scripts/nix-boot-trigger.sh` and registering a hook with the
+`~/hooks/scripts/boot-trigger.sh` and registering a hook with the
 parameters above and that script content. Registration writes the
 script file itself; if the installed copy is still there, the
 registered script lands at a uniquified path
-(`nix-boot-trigger-2.sh`, identical content) instead of the path in
+(`boot-trigger-2.sh`, identical content) instead of the path in
 the definition above. The hook starts
 disabled; dry-run it twice, marker present and services running →
 `silent`; marker absent → `silent` with a "would run the recovery" log
 line (dry runs change nothing),
-then enabling it and confirming in `~/hooks/logs/nix-boot-trigger.jsonl`
+then enabling it and confirming in `~/hooks/logs/vm-boot-trigger.jsonl`
 that a live poll recovers and subsequent polls are short silents.
 House rules learned here: the script must `source "$HATCH_HOOK_RUNTIME"`,
 end with exactly one `silent` decision (this hook never wakes), and
@@ -434,13 +293,6 @@ rewrites its own log to the newest 2000 lines whenever it passes 5 MB.
   packages in the `/home/hatch/pixi-base` env, with
   `/home/hatch/bin/tailscale[d]` symlinked into it. The version
   follows conda-forge, locked by the project's `pixi.lock`.
-- A tailscaled already running when this guide is applied (a
-  pre-Pixi Nix install) is never stopped, restarted, or
-  replaced by these steps: `setup-pixi.sh` only repoints
-  symlinks, and the bootstrap's process check sees the running
-  daemon and starts nothing (below). Moving such a VM to the
-  Pixi daemon is a separate, user-approved cutover with its
-  own fresh login — not part of the core setup.
 - Daemon start (userspace mode; state in home):
   ```
   mkdir -p /run/tailscale
@@ -494,15 +346,14 @@ rewrites its own log to the newest 2000 lines whenever it passes 5 MB.
 - `/dev/net/tun` exists and `cap_net_admin` is in the bounding set, so
   kernel-TUN mode might work; it was never needed, userspace mode plus
   DERP covers everything here.
-- **Autostart (opt-in):** nixwrap runs
+- **Autostart (opt-in):** the boot hook (§6) runs
   `/home/hatch/scripts/bootstrap-tailscale.sh` (repo:
-  `files/scripts/bootstrap-tailscale.sh`) on every nix
-  invocation when the flag `/home/hatch/.config/vm-tailscale/autostart`
-  exists, so the boot hook's post-reboot nix call brings tailscaled up
-  and reconnects it automatically. The bootstrap starts the Pixi
-  daemon (falling back to the nix-profile binary only if the pixi
-  env is missing), and never starts a second daemon beside one
-  that is already running. The script is
+  `files/scripts/bootstrap-tailscale.sh`) directly when the flag
+  `/home/hatch/.config/vm-tailscale/autostart` exists, so after a
+  reboot it brings tailscaled up and reconnects it
+  automatically. The bootstrap starts the Pixi daemon and
+  never starts a second daemon beside one that is already
+  running. The script is
   idempotent, strips the proxy env itself, uses the statedir above, and
   only logs (never blocks) on trouble; a `NeedsLogin` state still needs a
   human with a browser. The manual command block above remains the
@@ -565,8 +416,8 @@ rewrites its own log to the newest 2000 lines whenever it passes 5 MB.
 A finished setup looks like this (example node name and address shown;
 expect the same *shape*, not the same values):
 
-- Pixi working (`/home/hatch/bin/tailscale version` prints a version from the pixi-base env); Nix working (`nix --version` prints a version) as backup/boot trigger.
-- Hook `nix-boot-trigger` enabled, polling every 5 s; marker present.
+- Pixi working (`/home/hatch/bin/tailscale version` prints a version from the pixi-base env).
+- Hook `vm-boot-trigger` enabled, polling every 5 s; marker present.
 - tailscaled running with autostart enabled (§7); node online, Health
   `[]` (no DERP or ACL warnings), tag state matching the recorded
   choice (`tag:muse` under the recommended choice).
@@ -586,10 +437,10 @@ device."
 Home (`/home/hatch`) and all scripts survive VM replacement,
 so a rebuild is mostly re-running and verifying. Start with
 the doctor: `/home/hatch/scripts/doctor.sh` checks each layer
-(layout against the install manifest, shim, nix, profile,
-pixi-base tailscale and its `tag:muse` tag, and the bridge if enabled) and names the failing
-one. `--fix` performs the mechanical repairs (it triggers
-the wrappers' self-healing and reinstalls a missing pixi-base
+(layout against the install manifest, pixi-base tailscale
+and its `tag:muse` tag, and the bridge/albyhub if enabled) and names the failing
+one. `--fix` performs the mechanical repairs (it runs the
+services' bootstrap scripts and reinstalls a missing pixi-base
 tailscale via `setup-pixi.sh`) and then re-checks.
 
 What the doctor cannot fix, in the order it will matter:
@@ -598,12 +449,8 @@ What the doctor cannot fix, in the order it will matter:
    protocols, in the web app or the desktop app: turn on the required
    protocol toggles (§2; user only, the agent cannot).
 2. Pixi env gone (the doctor's pixi layer fails): run
-   `~/workspace/pixi/setup-pixi.sh`. Store gone entirely (the
-   doctor's nix layer fails and `--fix` cannot help): run
-   `~/workspace/nix/setup-nix.sh`. (Nix Tailscale is not
-   reinstalled for the core setup; a pre-existing profile
-   tailscale is backup only.)
-3. Hook `nix-boot-trigger` missing (hook definitions are
+   `~/workspace/pixi/setup-pixi.sh`.
+3. Hook `vm-boot-trigger` missing (hook definitions are
    runtime-saved state): recreate it from §6 + `files/hooks/`.
 4. Node shows NeedsLogin, or the node itself was deleted from
    the tailnet: run the §7 command block, post the login URL in
@@ -619,47 +466,16 @@ What the doctor cannot fix, in the order it will matter:
 
 ## 10. Known quirks: taint markers
 
-The suffix variants in `ignored-acls` may gain new forms on future
-boots (two variants have been seen: `.n` and `.u`). If an
-install ever fails naming a `user.hatch_tainted.<new-suffix>`
-attribute, append that exact attribute name as a line in
-`ignored-acls.txt` (§4) and retry.
-
-A second, distinct failure from the same markers: an install
-fails with `error: querying extended attributes of
-"/nix/store/...drv": Numerical result out of range`. Nix
-probes a file's attribute-list size before reading it, and a
-marker landing in between overflows the buffer; Nix does not
-retry. Appending suffixes does not fix this one. The default
-defense is the xattr-retry shim (§4), which pads the probe
-by 256 bytes against the family's 61-byte total, so the read
-cannot under-allocate. It was evaluated against a live
-reproduction (cold instantiation into a fresh store root on
-the marked filesystem): unshimmed attempts failed within
-the first ~150 paths, with the shim the same 765-path
-closure instantiated fully, a repeat unshimmed run failed
-again, and tailscale's full closure instantiated cold in a
-single pass (2,474 paths). If the shim is ever
-unavailable or broken, §4's fallback procedure stages the
-install on tmpfs first and relies on .drv persistence to
-resume the disk install across retries.
-
-Nix 2.36 cannot run here, for two reasons; check both before
-pinning any release after 2.35:
-
-- **`setns` is blocked.** Running as root, Nix moves itself
-  into a private mount namespace at startup and returns to
-  the saved one (`setns`) before running another program. This
-  VM's seccomp policy refuses `setns` with EPERM. Nix 2.35
-  ignores that error and runs the program; Nix 2.36 ends the
-  child with exit code 127 instead
-  (`src/libutil/linux/processes.cc`), so `nix-channel
-  --update` fails with `'nix-env' failed with exit code 127`.
-- **`flistxattr` bypasses the shim.** Nix 2.36 also reads
-  attribute lists through a file descriptor (`flistxattr`).
-  The shim intercepts only `listxattr` and `llistxattr`, so
-  the `Numerical result out of range` race above returns
-  with the shim in place.
+Files on the regular filesystems acquire immutable extended
+attributes in the `user.hatch_tainted*` family (variants
+observed: bare `user.hatch_tainted`, `.n`, `.u`, and the
+suffix set differs between boots). Nothing in the current
+setup lists or strips xattrs as part of installing: Pixi
+extracts conda packages into home, the API Bridge is plain
+python files, and Alby Hub is an extracted tarball, so the
+markers are simply left alone (§4) and no config or shim is
+needed. If a future install step ever fails naming a marker
+attribute, report it instead of working around it.
 
 ## 11. Optional module: API Bridge (OpenAI-compatible endpoint)
 
@@ -676,28 +492,27 @@ section entirely if the user does not want it.
 
 Components (all in this repo):
 
-- `files/api-bridge/`: a self-contained Nix module.
-  `api-bridge.nix` is a derivation packaging `server.py` (the HTTP
-  server), `bridge-respond` (the one-shot answer tool), `bridge-key`
-  (the API key manager), and `bridge-session` (the session tools,
-  installed as `bridge-reply`, `bridge-next`, and `bridge-close`)
-  into the profile.
+- `files/api-bridge/`: the server and agent-side tools as plain
+  files (`server.py`, `bridge-respond`, `bridge-key`, and
+  `bridge-session`, installed as `bridge-reply`, `bridge-next`,
+  and `bridge-close`). `install-files.sh --with-bridge` copies
+  them to `~/bridge/src/`; the server runs under the system
+  `python3` straight from there (standard library only), so no
+  package manager is involved.
 - `files/scripts/bootstrap-api-bridge.sh`: idempotent starter,
-  run by nixwrap on every nix invocation when the flag
-  `/home/hatch/.config/vm-api-bridge/autostart` exists. It ensures
-  the runtime state in `~/bridge/` (job queue directories; when
-  the keyring is missing it seeds it with the initial API key
-  from `~/bridge/token`, generating a random one first if that
-  file is missing too, as described under "API keys" below; all of it is
-  runtime state and never enters the Nix store), keeps the
-  `~/bridge/bin/` symlinks pointed at the tool copies in
-  `~/bridge/src/` (the Nix profile paths resolve into `/nix`,
-  which is not mounted in every shell the agent runs in, so the
-  packaged tools kept appearing as dangling symlinks to the
-  worker), and starts the server if it is not running. It runs with
-  umask 077, so the key file, job files, and logs are readable by
-  their owner only, and it keeps `server.log` and its own
-  `bootstrap.log` to their newest 2000 lines once either passes 5 MB.
+  run by the boot hook (§6) when the flag
+  `/home/hatch/.config/vm-api-bridge/autostart` exists, and on
+  demand. It ensures the runtime state in `~/bridge/` (job
+  queue directories; when the keyring is missing it seeds it
+  with the initial API key from `~/bridge/token`, generating a
+  random one first if that file is missing too, as described
+  under "API keys" below; all of it is runtime state), keeps
+  the `~/bridge/bin/` symlinks pointed at the tool copies in
+  `~/bridge/src/`, and starts the server if it is not running.
+  It runs with umask 077, so the key file, job files, and logs
+  are readable by their owner only, and it keeps `server.log`
+  and its own `bootstrap.log` to their newest 2000 lines once
+  either passes 5 MB.
 - `files/hooks/api-bridge.sh`: the poll script for the `api-bridge`
   hook, which claims queued jobs and wakes the bridge's side chat.
   It offers no job while the server process is not running.
@@ -736,23 +551,24 @@ whether they echo them back.
 
 A request sent after the server starts but before the
 `api-bridge` hook is registered queues with no worker until
-registration completes; verify only after step 4.
+registration completes; verify only after step 3.
 
 Re-running this section when an "API Bridge" side chat or
 `api-bridge` hook already exists: reuse both (the chat id and
 hook registration are the state; recreating either orphans
-the other). Repeat steps 1 and 2, then stop the running server only after verifying the pidfile
+the other). Repeat step 1, then stop the running server only after verifying the pidfile
 names the bridge server (the pidfile persists across reboots,
 PIDs do not): check
 `tr '\0' ' ' < /proc/$(cat ~/.local/state/api-bridge/server.pid)/cmdline`
-contains `libexec/server.py`, and only then
+contains `bridge/src/server.py`, and only then
 `kill "$(cat ~/.local/state/api-bridge/server.pid)"`. If it
 does not match, kill nothing; the bootstrap will sort out a
 stale pidfile on its next run.
-Do this before steps 5 and 6: step 1 may have installed a newer package, and the
-bootstrap will not replace a server already running, so
-verification could pass against the old server while
-`~/bridge/src/` tools are new. Existing keys are kept.
+Do this before steps 4 and 5: step 1 may have refreshed the
+server and tools in `~/bridge/src/`, and the bootstrap will
+not replace a server already running, so verification could
+pass against the old server while the tools are new. Existing
+keys are kept.
 Reusing the hook registration also means a changed hook
 prompt in a newer release is not picked up; re-register
 deliberately when the prompt changes.
@@ -763,28 +579,28 @@ offer it as part of the core install, and do not ask the user
 to choose a key. The initial key is generated randomly on the
 VM (step 2's bootstrap), and the user reads it over SSH.
 
-1. Install the package:
-   `/home/hatch/bin/nix-env -f ~/muse-devspace/files/api-bridge/api-bridge.nix -i`
-2. Run `sh files/scripts/install-files.sh --with-bridge`
+1. Run `sh files/scripts/install-files.sh --with-bridge`
    from the repo root: it installs the module's two scripts,
-   copies the bridge tool sources to `~/bridge/src/` (without
-   them the bootstrap creates no `~/bridge/bin/` links and the
-   worker cannot answer any job), and creates its autostart
+   copies the bridge server and tool sources to `~/bridge/src/`
+   (without them the bootstrap creates no `~/bridge/bin/` links
+   and cannot start the server), and creates its autostart
    flag. If `/home/hatch/bridge/keys.json` already exists, the
-   bridge has its keys and recovery keeps them.
-3. Create a dedicated side chat for bridge traffic (title it
+   bridge has its keys and recovery keeps them. There is no
+   package to install: the server runs under the system
+   `python3` straight from `~/bridge/src/`.
+2. Create a dedicated side chat for bridge traffic (title it
    "API Bridge") and note its chat id.
-4. Register the hook: id `api-bridge`, script
+3. Register the hook: id `api-bridge`, script
    `~/hooks/scripts/api-bridge.sh`, poll interval 5 s, timeout 30 s,
-   delivery `{surface: "side_chat", to: "<the chat id from step 3>"}`,
+   delivery `{surface: "side_chat", to: "<the chat id from step 2>"}`,
    and the prompt below. Registration writes the script file itself,
-   so first read the copy step 2 installed, then remove it before
+   so first read the copy step 1 installed, then remove it before
    registering; otherwise the registered script lands at a
    uniquified path (`api-bridge-2.sh`, identical content). Dry-run
    it (empty queue: silent), then enable it.
-5. Run any
-   nix command once to start the server through the bootstrap.
-6. Verify: `curl 127.0.0.1:8080/health` returns `{"status": "ok"}`,
+4. Run `/home/hatch/scripts/bootstrap-api-bridge.sh` once to
+   start the server.
+5. Verify: `curl 127.0.0.1:8080/health` returns `{"status": "ok"}`,
    and an authorized `POST /v1/chat/completions` returns a
    completion. On a first install the header is
    `Authorization: Bearer $(cat ~/bridge/token)`, so the key is
@@ -813,21 +629,21 @@ VM (step 2's bootstrap), and the user reads it over SSH.
    of `tool_calls`; the client executes the calls locally and
    returns tool results as the next request, which the live
    session hands to the same worker turn.
-7. Do not repeat the API key in chat. Tell the user how to read it
+6. Do not repeat the API key in chat. Tell the user how to read it
    themselves ("API keys" below): over SSH,
    `cat /home/hatch/bridge/token`.
 
-Upgrading a VM that already runs the bridge: repeat steps 1 and 2
-(the package holds the server, `~/bridge/src/` holds the tools, and
-the two must be the same version), then stop the running server only after verifying the pidfile
+Upgrading a VM that already runs the bridge: repeat step 1
+(the server and tools in `~/bridge/src/` must be the same
+version), then stop the running server only after verifying the pidfile
 names the bridge server (the pidfile persists across reboots,
 PIDs do not): check
 `tr '\0' ' ' < /proc/$(cat ~/.local/state/api-bridge/server.pid)/cmdline`
-contains `libexec/server.py`, and only then
+contains `bridge/src/server.py`, and only then
 `kill "$(cat ~/.local/state/api-bridge/server.pid)"`. If it
 does not match, kill nothing; the bootstrap will sort out a
 stale pidfile on its next run.
-Then run any nix command to start the new one.
+Then run the bootstrap script to start the new one.
 
 The hook prompt (register it verbatim; it is the standing
 instruction set for every bridge turn):
@@ -936,7 +752,7 @@ mode here, so every client presents as 127.0.0.1 regardless
 of which device connected. The keyring is the only source of
 valid keys: if `keys.json` is ever deleted, the server
 refuses every request until a keyring exists again. The next
-bootstrap run (any nix command) rebuilds it with the single
+bootstrap run rebuilds it with the single
 key `initial`: from `~/bridge/token` when that file still
 exists, otherwise from a fresh random key written there
 first. A revoked `initial` therefore stays revoked: its
@@ -1036,23 +852,23 @@ unlock password and recovery words.
 
 Components (all in this repo):
 
-- `files/albyhub/albyhub.nix`: a Nix derivation for the hub.
-  There is no in-repo source: it fetches the official
-  getAlby/hub server release tarball for Linux x86_64
-  (version and hash pinned in the derivation; the hash is
-  taken from the release's signed manifest) and installs
-  `bin/albyhub` and `lib/libldk_node.so`, using
-  autoPatchelf to fit the binary to the Nix store.
+- `files/albyhub/setup-albyhub.sh`: pinned installer for the
+  hub binary. There is no in-repo source: it fetches the
+  official getAlby/hub server release tarball for Linux x86_64
+  (version and hash pinned in the script; the hash is taken
+  from the release's signed manifest), verifies it, and
+  installs `bin/albyhub` and `lib/libldk_node.so` under
+  `/home/hatch/albyhub/`, preserving the layout the binary
+  uses to find its library.
 - `files/scripts/bootstrap-albyhub.sh`: idempotent starter,
-  run by nixwrap on every nix invocation and by the boot
-  watchdog when the flag
-  `/home/hatch/.config/vm-albyhub/autostart` exists. It
-  starts the hub from the Nix profile if it is not running,
-  with `HOME=/home/hatch`: the hub keeps its wallet database
-  in `$HOME/.local/share/albyhub`, and /root does not survive
-  a VM clear, so this is what makes the wallet persistent.
-  The wallet and state directories are kept mode 700. Logs
-  and the pidfile live in
+  run by the boot hook (§6) when the flag
+  `/home/hatch/.config/vm-albyhub/autostart` exists, and on
+  demand. It starts the hub from `/home/hatch/albyhub/bin/albyhub`
+  if it is not running, with `HOME=/home/hatch`: the hub keeps
+  its wallet database in `$HOME/.local/share/albyhub`, which
+  persists, so this is what makes the wallet persistent
+  across VM replacement. The wallet and state directories are
+  kept mode 700. Logs and the pidfile live in
   `/home/hatch/.local/state/albyhub/`.
 
 Exposure: the hub serves its web UI on port **8081** (8080 is
@@ -1076,10 +892,11 @@ setup, but the user should still be ready to complete it
 promptly after the hub first starts, and an unconfigured hub
 should not be left running longer than needed.
 
-1. Install the package:
-   `/home/hatch/bin/nix-env -f files/albyhub/albyhub.nix -i`
-   (adjust the path to the repo checkout). The autostart
-   flag does not exist yet, so nothing starts.
+1. Install the hub binary: run
+   `sh files/albyhub/setup-albyhub.sh` from the repo root
+   (it verifies the pinned tarball checksum and installs
+   into `/home/hatch/albyhub/`). The autostart flag does
+   not exist yet, so nothing starts.
 2. Run `sh files/scripts/install-files.sh --with-albyhub`
    from the repo root: it installs the module's bootstrap
    script. It deliberately does not create the autostart
@@ -1127,8 +944,7 @@ Operation:
   installed-but-not-enabled after an intentional disable;
   that warning is expected, and the bootstrap script should
   stay installed (the manifest records it, so removing it
-  reads as layout drift). Removing the package
-  is `/home/hatch/bin/nix-env -e albyhub`. Deleting the
+  reads as layout drift). Removing the package is `rm -rf /home/hatch/albyhub`. Deleting the
   wallet state directory destroys the wallet on this VM;
   only the user decides that, with their recovery words
   backed up first.
@@ -1139,23 +955,24 @@ Operation:
   that directory back (mode 700) before starting the hub.
 - Upgrade: stop the hub as under Disable (keep the flag
   removal until the new package is installed), back up the
-  state directory, install the new package, re-run
+  state directory, remove `/home/hatch/albyhub`, run
+  `setup-albyhub.sh` for the new version and re-run
   `install-files.sh --with-albyhub`, recreate the flag,
   start the hub (step 4), and run
   doctor. Database migrations can make downgrading unsafe;
   the state backup is the rollback path.
 - Troubleshooting: "albyhub binary missing" in
-  `bootstrap.log` means the package is not in the profile
+  `bootstrap.log` means `setup-albyhub.sh` has not installed it
   (step 1). No UI response with the process running usually
   means the port is taken by something else or the hub is
   still starting; check `server.log`. Doctor failing the
   wallet-directory mode means the bootstrap has not run
   since the directory was created with looser permissions;
-  any nix command reruns it.
+  the boot hook reruns the bootstrap within a poll or two.
 
-Version bumps: change `version` and the tarball `sha256` in
-`albyhub.nix` together, taking the new hash from the target
-release's signed `manifest.txt` and verifying the signature
-before trusting the hash. Check the release notes for
-security fixes and database migrations, then follow the
-upgrade procedure above.
+Version bumps: change `ALBYHUB_VERSION` and
+`ALBYHUB_SHA256` in `setup-albyhub.sh` together, taking the
+new hash from the target release's signed `manifest.txt` and
+verifying the signature before trusting the hash. Check the
+release notes for security fixes and database migrations,
+then follow the upgrade procedure above.

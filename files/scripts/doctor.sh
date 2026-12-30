@@ -8,10 +8,10 @@
 #
 # Usage: doctor.sh [--fix]
 #   --fix  after the first pass, attempt the mechanical repairs
-#          (trigger the wrappers' self-healing and boot
-#          recovery, reinstall a missing pixi-base tailscale), then
-#          check again and report the final state. Layout drift
-#          is not auto-fixed: it needs the repo (install-files.sh).
+#          (run the services' bootstrap scripts, reinstall a
+#          missing pixi-base tailscale), then check again and
+#          report the final state. Layout drift is not
+#          auto-fixed: it needs the repo (install-files.sh).
 set -u
 FIX=0
 [ "${1:-}" = "--fix" ] && FIX=1
@@ -41,48 +41,24 @@ run_checks() {
   else
     fail "layout" "install-files.sh not installed; run it from the repo (INSTALL.md Phase B)"
   fi
-  # Shim: present, and the pinned release build.
-  SHIM=/home/hatch/bin/xattr-retry.so
-  PIN=$(sed -n 's/^XATTR_SHIM_SHA256=//p' /home/hatch/bin/nixwrap 2>/dev/null | head -1)
-  if [ ! -f "$SHIM" ]; then
-    fail "shim" "xattr-retry.so missing; any nix command refetches it (INSTALL.md section 4)"
-  elif [ -n "$PIN" ] && [ "$(sha256sum "$SHIM" | cut -d' ' -f1)" = "$PIN" ]; then
-    pass "shim (present, matches the pinned release checksum)"
-  else
-    fail "shim" "present but not the pinned release build (a deliberate local build is the one exception; INSTALL.md section 4)"
-  fi
-  # Nix through the wrapper. Any real version output passes: a VM
-  # keeps the Nix it was installed with until setup-nix.sh is run
-  # again, so its version can differ from the pin in setup-nix.sh.
-  V=$(/home/hatch/bin/nix --version 2>/dev/null)
-  case "$V" in
-    "nix (Nix) "[0-9]*) pass "nix ($V)" ;;
-    *) fail "nix" "no working nix via the wrappers (INSTALL.md section 4)" ;;
-  esac
-  # Profile contents. Tailscale's primary home is the pixi-base
-  # env (Phase C); a nix-profile tailscale is a pre-Pixi install
-  # or the isolated backup, which warns rather than fails.
-  Q=$(/home/hatch/bin/nix-env -q 2>/dev/null)
+  # Tailscale's home is the pixi-base env (Phase C).
   if [ -x /home/hatch/pixi-base/.pixi/envs/default/bin/tailscaled ]; then
     pass "pixi (tailscale installed in pixi-base)"
-  elif printf '%s\n' "$Q" | grep -q '^tailscale-'; then
-    warn "pixi" "tailscale only in the nix profile (backup path); run setup-pixi.sh to make pixi-base primary (INSTALL.md Phase C)"
   else
     fail "pixi" "tailscale not in the pixi-base env (INSTALL.md Phase C)"
   fi
   if [ -f "$BRIDGE_FLAG" ]; then
-    if printf '%s\n' "$Q" | grep -q '^muse-api-bridge'; then
-      pass "profile (api-bridge installed)"
+    if [ -f /home/hatch/bridge/src/server.py ]; then
+      pass "bridge (server source installed)"
     else
-      fail "profile" "api-bridge flag set but package missing (INSTALL.md section 11)"
+      fail "bridge" "api-bridge flag set but server source missing (INSTALL.md section 11)"
     fi
   fi
   if [ -f "$ALBYHUB_FLAG" ]; then
-    ALBY_PKG=$(printf '%s\n' "$Q" | grep '^albyhub-' | head -1)
-    if [ -n "$ALBY_PKG" ]; then
-      pass "profile ($ALBY_PKG installed)"
+    if [ -x /home/hatch/albyhub/bin/albyhub ]; then
+      pass "albyhub (binary installed)"
     else
-      fail "profile" "albyhub flag set but package missing (INSTALL.md section 13)"
+      fail "albyhub" "albyhub flag set but binary missing (INSTALL.md section 13)"
     fi
   fi
   # Tailscale daemon state, reported in parts: state, health,
@@ -182,13 +158,13 @@ for h in d.get("Health") or []: print("HEALTH", h)
        [ "$(stat -c %a /home/hatch/.local/state/albyhub/setup-code 2>/dev/null)" = 600 ]; then
       pass "albyhub setup code (present, mode 600)"
     else
-      warn "albyhub setup code" "missing or not mode 600; any nix command reruns the bootstrap, which generates/tightens it (INSTALL.md section 13)"
+      warn "albyhub setup code" "missing or not mode 600; the boot hook reruns the bootstrap, which generates/tightens it (INSTALL.md section 13)"
     fi
     ALBY_MODE=$(stat -c %a /home/hatch/.local/share/albyhub 2>/dev/null || echo missing)
     if [ "$ALBY_MODE" = 700 ]; then
       pass "albyhub state (wallet directory mode 700)"
     else
-      warn "albyhub state" "wallet directory mode is $ALBY_MODE, expected 700; any nix command reruns the bootstrap, which tightens it (INSTALL.md section 13)"
+      warn "albyhub state" "wallet directory mode is $ALBY_MODE, expected 700; the boot hook reruns the bootstrap, which tightens it (INSTALL.md section 13)"
     fi
   elif [ -x /home/hatch/scripts/bootstrap-albyhub.sh ]; then
     warn "albyhub" "module installed but not enabled (no autostart flag); finish INSTALL.md section 13 or remove the bootstrap script"
@@ -198,7 +174,12 @@ for h in d.get("Health") or []: print("HEALTH", h)
 run_checks
 if [ "$FIX" = 1 ] && [ "$FAILS" -gt 0 ]; then
   echo "--- attempting mechanical repairs"
-  /home/hatch/bin/nix --version >/dev/null 2>&1 || true
+  [ -f /home/hatch/.config/vm-tailscale/autostart ] && \
+    /home/hatch/scripts/bootstrap-tailscale.sh >/dev/null 2>&1 || true
+  [ -f "$BRIDGE_FLAG" ] && \
+    /home/hatch/scripts/bootstrap-api-bridge.sh >/dev/null 2>&1 || true
+  [ -f "$ALBYHUB_FLAG" ] && \
+    /home/hatch/scripts/bootstrap-albyhub.sh >/dev/null 2>&1 || true
   if [ ! -x /home/hatch/pixi-base/.pixi/envs/default/bin/tailscaled ] && \
      [ -x /home/hatch/workspace/pixi/setup-pixi.sh ]; then
     sh /home/hatch/workspace/pixi/setup-pixi.sh >/dev/null 2>&1 || true

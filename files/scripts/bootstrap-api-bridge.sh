@@ -1,17 +1,19 @@
 #!/bin/sh
-# Idempotent starter for the muse-api-bridge server (nix-installed) on
-# a Muse VM. Mirrors bootstrap-tailscale.sh: safe to run on every nix
-# invocation; a cheap no-op when the server is already running.
+# Idempotent starter for the muse-api-bridge server on a Muse VM.
+# The server is plain python3 (stdlib only) run from ~/bridge/src;
+# no package manager is involved. Mirrors bootstrap-tailscale.sh:
+# called by the boot hook when the autostart flag exists; a cheap
+# no-op when the server is already running.
 # Runtime state (job queue, keys) lives in ~/bridge/; logs and the
 # pidfile live in ~/.local/state/api-bridge/. Everything this script
 # and the server create is private to the user (umask 077).
 umask 077
 STATE=/home/hatch/.local/state/api-bridge
 BRIDGE_HOME=/home/hatch/bridge
-BIN=/root/.nix-profile/bin/muse-api-bridge-server
+SERVER=/home/hatch/bridge/src/server.py
 mkdir -p "$STATE" "$BRIDGE_HOME/inbox" "$BRIDGE_HOME/outbox" "$BRIDGE_HOME/bin"
 LOG="$STATE/bootstrap.log"
-# Serialize: invoked on every nix call and by the watchdog, so
+# Serialize: invoked by the boot hook and on demand, so
 # concurrent starts must not both seed the keyring or both launch
 # a server. The server start below closes fd 9 so the daemon does
 # not inherit this lock.
@@ -33,14 +35,10 @@ cull_log "$STATE/server.log"
 cull_log "$LOG"
 
 # The agent calls the bridge tools by their ~/bridge/bin paths.
-# Point those symlinks at the copies in ~/bridge/src, not the nix
-# profile: the profile paths resolve into /nix, which is not
-# mounted in every shell the agent runs in, so the packaged tools
-# kept appearing as dangling symlinks to the worker. The src
-# copies are the same files (install-files.sh keeps them in sync
-# with the repo). bridge-reply, bridge-next, and bridge-close are
-# one script (bridge-session) dispatched on the name it is
-# called by.
+# Point those symlinks at the copies in ~/bridge/src, which
+# install-files.sh keeps in sync with the repo. bridge-reply,
+# bridge-next, and bridge-close are one script (bridge-session)
+# dispatched on the name it is called by.
 for tool in bridge-respond bridge-key; do
   if [ -e "$BRIDGE_HOME/src/$tool" ]; then
     ln -sf "$BRIDGE_HOME/src/$tool" "$BRIDGE_HOME/bin/$tool"
@@ -57,7 +55,7 @@ for tool in bridge-reply bridge-next bridge-close; do
 done
 
 # The keyring and the initial key are runtime state, never part of
-# the nix package (the store is world-readable). When the keyring
+# the repo files. When the keyring
 # is missing (first start, or keys.json deleted), it is seeded
 # from ~/bridge/token under the name "initial"; a token file that
 # is missing then gets a fresh random key first. There is no
@@ -97,8 +95,8 @@ os.replace(tmp, path)
 PYEOF
 fi
 
-if [ ! -x "$BIN" ]; then
-  echo "$(ts) server binary missing" >> "$LOG"
+if [ ! -f "$SERVER" ]; then
+  echo "$(ts) server source missing ($SERVER); run install-files.sh --with-bridge from the repo" >> "$LOG"
   exit 0
 fi
 
@@ -110,16 +108,16 @@ if [ -f "$STATE/server.pid" ]; then
   # trust it when that PID is actually the bridge server, or a
   # reused PID would suppress every future start.
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && \
-     tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'libexec/server\.py'; then
+     tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'bridge/src/server\.py'; then
     exit 0
   fi
 fi
-if pgrep -f 'libexec/server\.py' >/dev/null 2>&1; then
-  pgrep -f 'libexec/server\.py' | head -1 > "$STATE/server.pid"
+if pgrep -f 'bridge/src/server\.py' >/dev/null 2>&1; then
+  pgrep -f 'bridge/src/server\.py' | head -1 > "$STATE/server.pid"
   exit 0
 fi
 
-setsid "$BIN" >> "$STATE/server.log" 2>&1 9>&- &
+setsid python3 "$SERVER" >> "$STATE/server.log" 2>&1 9>&- &
 echo $! > "$STATE/server.pid"
 echo "$(ts) api-bridge server started (pid $!)" >> "$LOG"
 exit 0

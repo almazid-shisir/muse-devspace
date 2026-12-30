@@ -15,10 +15,7 @@
 #
 # This script starts NOTHING: it never runs tailscaled and never
 # stops one. It only (re)points /home/hatch/bin/tailscale[d] at
-# the pixi-base env binaries. If a tailscaled from an earlier Nix
-# install is already running, its process is untouched (a symlink
-# repoint cannot affect an exec'd process); leave it running and
-# let the user decide about any later cutover (INSTALL.md sec. 7).
+# the pixi-base env binaries.
 set -e
 
 HOME=/home/hatch

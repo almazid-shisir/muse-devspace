@@ -31,11 +31,6 @@
 # of every installed file, so the machine itself knows what was
 # installed without the repo at hand. Refreshing to a newer repo
 # version still means: pull, then run the installer again.
-#
-# nixwrap is special: a block between '# BEGIN local-only' and
-# '# END local-only' in the installed file is machine-local (the
-# repo ships it empty). Refreshes preserve it, the manifest hashes
-# nixwrap with that block normalized out, and --check ignores it.
 set -u
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
@@ -68,57 +63,16 @@ if [ "$CHECK" = 0 ]; then
   MTMP=$(mktemp)
 fi
 
-hash_nixwrap() {
-  sed '/^# BEGIN local-only/,/^# END local-only/c # LOCAL-ONLY' "$1" | sha256sum | cut -d' ' -f1
-}
 hash_of() {
-  if [ "$1" = /home/hatch/bin/nixwrap ]; then
-    hash_nixwrap "$1"
-  else
-    sha256sum "$1" | cut -d' ' -f1
-  fi
+  sha256sum "$1" | cut -d' ' -f1
 }
 manifest_hash() {
   awk -v d="$1" '$1=="file" && $3==d {print $2}' "$MANIFEST" 2>/dev/null | head -1
 }
 record() { [ "$CHECK" = 0 ] && printf 'file %s %s\n' "$(hash_of "$1")" "$1" >> "$MTMP"; }
 
-place_nixwrap() {
-  src=$1; dest=$2
-  if [ "$CHECK" = 1 ]; then
-    if [ ! -f "$dest" ]; then say "MISSING  $dest"; FAIL=1; return; fi
-    want=$(manifest_hash "$dest")
-    if [ -z "$want" ]; then say "UNRECORDED $dest (re-run the installer from the repo)"; FAIL=1
-    elif [ "$(hash_of "$dest")" = "$want" ]; then say "ok       $dest"
-    else say "DIFFERS  $dest"; FAIL=1; fi
-    return
-  fi
-  if [ ! -f "$dest" ]; then
-    tmp="$dest.tmp.$$"; cp "$src" "$tmp"; chmod 755 "$tmp"; mv "$tmp" "$dest"
-    say "installed $dest"; record "$dest"; return
-  fi
-  region=$(mktemp); merged=$(mktemp)
-  sed -n '/^# BEGIN local-only/,/^# END local-only/p' "$dest" > "$region"
-  [ -s "$region" ] || printf '# BEGIN local-only\n# END local-only\n' > "$region"
-  sed '/^# BEGIN local-only/,$d' "$src" > "$merged"
-  cat "$region" >> "$merged"
-  sed -n '/^# END local-only/,$p' "$src" | tail -n +2 >> "$merged"
-  # Both sides are hashed with the local-only block normalized out.
-  # hash_nixwrap is called directly because hash_of normalizes only
-  # the destination path and would hash the temp merged file raw.
-  if [ "$(hash_nixwrap "$merged")" = "$(hash_nixwrap "$dest")" ]; then
-    chmod 755 "$dest"; say "ok       $dest"
-  else
-    tmp="$dest.tmp.$$"; cp "$merged" "$tmp"; chmod 755 "$tmp"; mv "$tmp" "$dest"
-    say "updated  $dest (local-only block preserved)"
-  fi
-  rm -f "$region" "$merged"
-  record "$dest"
-}
-
 place() {
   src=$1; dest=$2; mode=$3
-  if [ "$dest" = /home/hatch/bin/nixwrap ]; then place_nixwrap "$src" "$dest"; return; fi
   if [ "$CHECK" = 1 ]; then
     if [ ! -f "$dest" ]; then say "MISSING  $dest"; FAIL=1; return; fi
     want=$(manifest_hash "$dest")
@@ -141,35 +95,6 @@ place() {
   record "$dest"
 }
 
-link() {
-  dest=/home/hatch/bin/$1
-  want=nixwrap
-  case "$1" in
-    tailscale|tailscaled)
-      # Primary after Phase C is the pixi-base env (setup-pixi.sh
-      # repoints these links); until it exists, nixwrap (the nix
-      # backup) is the target. Phase B runs before Phase C, so on
-      # a fresh install this first links to nixwrap.
-      pixi_bin=/home/hatch/pixi-base/.pixi/envs/default/bin/$1
-      [ -x "$pixi_bin" ] && want=$pixi_bin
-      ;;
-  esac
-  if [ -L "$dest" ] && [ "$(readlink "$dest")" = "$want" ]; then
-    say "ok       $dest -> $want"
-  elif [ "$CHECK" = 1 ]; then
-    # A tailscale link still on nixwrap also passes a check run
-    # before setup-pixi.sh has repointed it: the nix binary
-    # remains a working backup path to the same daemon socket.
-    if [ "$want" != nixwrap ] && [ -L "$dest" ] && [ "$(readlink "$dest")" = nixwrap ]; then
-      say "ok       $dest -> nixwrap (run setup-pixi.sh for pixi primary)"
-    else
-      say "BADLINK  $dest"; FAIL=1
-    fi
-  else
-    ln -sf "$want" "$dest"; say "linked   $dest -> $want"
-  fi
-}
-
 flag() {
   f=$1
   if [ -f "$f" ]; then say "ok       $f"
@@ -178,24 +103,20 @@ flag() {
 }
 
 [ "$CHECK" = 0 ] && mkdir -p /home/hatch/bin /home/hatch/scripts \
-  /home/hatch/hooks/scripts /home/hatch/workspace/nix \
-  /home/hatch/workspace/pixi \
+  /home/hatch/hooks/scripts /home/hatch/workspace/pixi \
+  /home/hatch/workspace/albyhub \
   /home/hatch/.config/vm-tailscale /home/hatch/.local/state/tailscale
 
-place "$FILES/bin/nixwrap" /home/hatch/bin/nixwrap 755
-for t in nix nix-env nix-shell nix-build nix-store nix-channel \
-         nix-instantiate nix-collect-garbage nix-hash \
-         nix-copy-closure nixsh tailscale tailscaled; do
-  link "$t"
-done
+# No symlink farm any more: the only /home/hatch/bin links are
+# tailscale/tailscaled, created by setup-pixi.sh (Phase C) once
+# the pixi-base env exists. Phase B runs before Phase C, so they
+# are not this script's to make.
 place "$FILES/scripts/bootstrap-tailscale.sh" /home/hatch/scripts/bootstrap-tailscale.sh 755
 place "$FILES/scripts/install-files.sh" /home/hatch/scripts/install-files.sh 755
 place "$FILES/scripts/doctor.sh" /home/hatch/scripts/doctor.sh 755
-place "$FILES/hooks/nix-boot-trigger.sh" /home/hatch/hooks/scripts/nix-boot-trigger.sh 755
-place "$FILES/nix/setup-nix.sh" /home/hatch/workspace/nix/setup-nix.sh 755
+place "$FILES/hooks/boot-trigger.sh" /home/hatch/hooks/scripts/boot-trigger.sh 755
 place "$FILES/pixi/setup-pixi.sh" /home/hatch/workspace/pixi/setup-pixi.sh 755
-place "$FILES/nix/ignored-acls.txt" /home/hatch/workspace/nix/ignored-acls.txt 644
-place "$FILES/bin/xattr-retry.c" /home/hatch/workspace/nix/xattr-retry.c 644
+place "$FILES/albyhub/setup-albyhub.sh" /home/hatch/workspace/albyhub/setup-albyhub.sh 755
 flag /home/hatch/.config/vm-tailscale/autostart
 
 if [ "$OUTBOUND" = 1 ]; then
@@ -208,8 +129,10 @@ if [ "$BRIDGE" = 1 ]; then
   [ "$CHECK" = 0 ] && mkdir -p /home/hatch/.config/vm-api-bridge /home/hatch/bridge/src
   place "$FILES/scripts/bootstrap-api-bridge.sh" /home/hatch/scripts/bootstrap-api-bridge.sh 755
   place "$FILES/hooks/api-bridge.sh" /home/hatch/hooks/scripts/api-bridge.sh 755
-  # The tool copies that bootstrap-api-bridge.sh links into
-  # ~/bridge/bin/; the worker answers jobs through those links.
+  # The server (run by the bootstrap with python3) and the tool
+  # copies that bootstrap-api-bridge.sh links into ~/bridge/bin/;
+  # the worker answers jobs through those links.
+  place "$FILES/api-bridge/server.py" /home/hatch/bridge/src/server.py 755
   place "$FILES/api-bridge/bridge-respond" /home/hatch/bridge/src/bridge-respond 755
   place "$FILES/api-bridge/bridge-key" /home/hatch/bridge/src/bridge-key 755
   place "$FILES/api-bridge/bridge-session" /home/hatch/bridge/src/bridge-session 755

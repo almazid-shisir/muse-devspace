@@ -1,26 +1,19 @@
 #!/usr/bin/env bash
 # Idempotent starter for the full (pixi-installed) tailscaled on a Muse VM.
-# Called by nixwrap on nix invocations when the opt-in flag
-# /home/hatch/.config/vm-tailscale/autostart exists, the boot hook fires a
-# nix command after every reboot, so this gives tailscaled boot autostart.
-# Healthy path is a fast no-op; failures never propagate to the caller.
+# Called directly by the boot hook when the opt-in flag
+# /home/hatch/.config/vm-tailscale/autostart exists, so this gives
+# tailscaled boot autostart. Healthy path is a fast no-op; failures
+# never propagate to the caller.
 set -uo pipefail
 
 STATE=/home/hatch/.local/state/tailscale
 LOG="$STATE/bootstrap.log"
-# Primary: the pixi-base env (setup-pixi.sh). Fallback: the nix
-# profile, for installs made before Pixi existed and as the
-# isolated backup on migrated VMs. Either way the daemon runs
-# exactly as before: userspace networking, same statedir and
-# socket, and a tailscaled that is already running (from either
-# source) is never disturbed or joined by a second one.
-PIXI_TS=/home/hatch/pixi-base/.pixi/envs/default/bin/tailscale
-PIXI_TSD=/home/hatch/pixi-base/.pixi/envs/default/bin/tailscaled
-if [ -x "$PIXI_TSD" ]; then
-  TS="$PIXI_TS"; TSD="$PIXI_TSD"; NEED_NIX=0
-else
-  TS=/root/.nix-profile/bin/tailscale; TSD=/root/.nix-profile/bin/tailscaled; NEED_NIX=1
-fi
+# The daemon binaries live in the pixi-base env (setup-pixi.sh), in
+# home: userspace networking, statedir and socket as in INSTALL.md
+# section 7, and a tailscaled that is already running is never
+# disturbed or joined by a second one.
+TS=/home/hatch/pixi-base/.pixi/envs/default/bin/tailscale
+TSD=/home/hatch/pixi-base/.pixi/envs/default/bin/tailscaled
 mkdir -p "$STATE" /run/tailscale
 
 # Serialize (the daemon start takes seconds; polls/invocations can overlap).
@@ -68,14 +61,7 @@ fi
 OUTBOUND_STATE="$STATE/outbound-applied"
 outbound_now=0; [ -f "$OUTBOUND_FLAG" ] && outbound_now=1
 
-# The nix fallback binaries point into /nix; make sure the store is
-# mounted for them (normally nixwrap already did this before calling
-# us). The pixi binaries live in home and need no mount.
-if [ "$NEED_NIX" = 1 ] && ! mountpoint -q /nix 2>/dev/null; then
-  [ -d /nix ] || mkdir -p /nix 2>/dev/null
-  mount --bind /home/hatch/nixdisk /nix 2>/dev/null || { log "cannot mount store"; exit 0; }
-fi
-[ -x "$TSD" ] || { log "tailscaled binary missing"; exit 0; }
+[ -x "$TSD" ] || { log "tailscaled binary missing; run setup-pixi.sh"; exit 0; }
 
 backend() { "$TS" status --json 2>/dev/null | jq -r '.BackendState // "NoState"' 2>/dev/null || echo NoState; }
 

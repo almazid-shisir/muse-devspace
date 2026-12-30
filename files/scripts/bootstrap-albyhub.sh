@@ -1,7 +1,8 @@
 #!/bin/sh
-# Idempotent starter for the Alby Hub server (nix-installed) on a
-# Muse VM. Mirrors bootstrap-api-bridge.sh: safe to run on every
-# nix invocation; a cheap no-op when the hub is already running.
+# Idempotent starter for the Alby Hub server on a Muse VM (binary
+# installed by setup-albyhub.sh). Mirrors bootstrap-api-bridge.sh:
+# called by the boot hook when the autostart flag exists; a cheap
+# no-op when the hub is already running.
 # Wallet location is pinned, not inherited: HOME, WORK_DIR,
 # DATABASE_URI and XDG_DATA_HOME are set explicitly and the
 # hub starts with cwd in the data directory, so a caller's
@@ -16,11 +17,11 @@
 umask 077
 STATE=/home/hatch/.local/state/albyhub
 DATA=/home/hatch/.local/share/albyhub
-BIN=/root/.nix-profile/bin/albyhub
+BIN=/home/hatch/albyhub/bin/albyhub
 mkdir -p "$STATE" "$DATA"
 chmod 700 "$STATE" "$DATA" 2>/dev/null || true
 LOG="$STATE/bootstrap.log"
-# Serialize: invoked on every nix call and by the watchdog, so
+# Serialize: invoked by the boot hook and on demand, so
 # concurrent starts must not both launch a hub. The hub start
 # below closes fd 9 so the daemon does not inherit this lock.
 exec 9>"$STATE/bootstrap.lock"
@@ -62,7 +63,7 @@ chmod 600 "$STATE/setup-code" 2>/dev/null || true
 SETUP_CODE=$(cat "$STATE/setup-code")
 
 if [ ! -x "$BIN" ]; then
-  echo "$(ts) albyhub binary missing" >> "$LOG"
+  echo "$(ts) albyhub binary missing; run setup-albyhub.sh" >> "$LOG"
   exit 0
 fi
 
@@ -73,7 +74,7 @@ fi
 if [ -f "$STATE/server.pid" ]; then
   pid=$(cat "$STATE/server.pid" 2>/dev/null || echo "")
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && \
-     tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'nix-profile/bin/albyhub'; then
+     tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'albyhub/bin/albyhub'; then
     exit 0
   fi
 fi
